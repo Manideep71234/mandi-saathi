@@ -1,0 +1,73 @@
+[
+  {
+    "id": "gudimalkapur",
+    "name": "Gudimalkapur Mandi",
+    "city": "Hyderabad",
+    "lat": 17.3913,
+    "lng": 78.4426
+  },
+  {
+    "id": "bowenpally",
+    "name": "Bowenpally Mandi",
+    "city": "Hyderabad",
+    "lat": 17.4698,
+    "lng": 78.4816
+  },
+  {
+    "id": "erragadda",
+    "name": "Erragadda Rythu Bazaar",
+    "city": "Hyderabad",
+    "lat": 17.4547,
+    "lng": 78.4326
+  },
+  {
+    "id": "kothapet",
+    "name": "Kothapet Fruit & Veg Market",
+    "city": "Hyderabad",
+    "lat": 17.3728,
+    "lng": 78.5453
+  },
+  {
+    "id": "shamshabad",
+    "name": "Shamshabad Mandi",
+    "city": "Hyderabad",
+    "lat": 17.2544,
+    "lng": 78.4071
+  },
+  {
+    "id": "gultekdi",
+    "name": "Gultekdi Market Yard",
+    "city": "Pune",
+    "lat": 18.4896,
+    "lng": 73.8682
+  },
+  {
+    "id": "chakan",
+    "name": "Chakan APMC Mandi",
+    "city": "Pune",
+    "lat": 18.7606,
+    "lng": 73.8636
+  },
+  {
+    "id": "pimpri",
+    "name": "Pimpri Vegetable Market",
+    "city": "Pune",
+    "lat": 18.6279,
+    "lng": 73.8009
+  },
+  {
+    "id": "manchar",
+    "name": "Manchar APMC",
+    "city": "Pune",
+    "lat": 19.0046,
+    "lng": 73.9436
+  },
+  {
+    "id": "khed",
+    "name": "Khed Shivapur Mandi",
+    "city": "Pune",
+    "lat": 18.3422,
+    "lng": 73.8467
+  }
+]
+

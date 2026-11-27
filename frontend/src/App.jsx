@@ -1,0 +1,812 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  Bell,
+  CheckCircle2,
+  HelpCircle,
+  MapPin,
+  Mic,
+  MicOff,
+  RotateCcw,
+  Sprout,
+  Square,
+  Trash2,
+  TrendingUp,
+  Volume2,
+  WifiOff
+} from 'lucide-react';
+import { CROPS, LANGUAGES, STRINGS, getCropMeta } from './i18n';
+import {
+  isSpeechRecognitionSupported,
+  speakText,
+  startRecognition,
+  stopSpeaking
+} from './speech';
+
+const DEFAULT_LOCATION = { name: 'Hyderabad', lat: 17.3850, lng: 78.4867 };
+
+export default function App() {
+  const [lang, setLang] = useState('hi');
+  const [screen, setScreen] = useState('home'); // home | listening | confirm | result | alerts
+  const [isListening, setIsListening] = useState(false);
+  const [isSpeaking, setIsSpeaking] = useState(false);
+  const [liveTranscript, setLiveTranscript] = useState('');
+  const [statusMessage, setStatusMessage] = useState('');
+  const [failedAttempts, setFailedAttempts] = useState(0);
+  const [micDenied, setMicDenied] = useState(false);
+  const [speechSupported] = useState(() => isSpeechRecognitionSupported());
+
+  const [userGeo, setUserGeo] = useState(DEFAULT_LOCATION);
+  const [pendingQuery, setPendingQuery] = useState(null); // { crop, location }
+  const [priceData, setPriceData] = useState(null);
+  const [isOfflineCache, setIsOfflineCache] = useState(false);
+
+  const [alerts, setAlerts] = useState([]);
+  const [triggeredBanner, setTriggeredBanner] = useState(null);
+  const [showAlertModal, setShowAlertModal] = useState(false);
+  const [alertTargetInput, setAlertTargetInput] = useState('');
+  const [showHelpCard, setShowHelpCard] = useState(false);
+
+  const stopRecRef = useRef(null);
+  const lastSpokenRef = useRef('');
+  const t = STRINGS[lang];
+  const speechLang = LANGUAGES.find((l) => l.code === lang)?.speechLang || 'hi-IN';
+
+  // Helper to speak and animate the mic button wave, with optional callback after speaking finishes
+  const speak = (text, langOverride, onDone) => {
+    if (!text) {
+      onDone?.();
+      return;
+    }
+    lastSpokenRef.current = text;
+    const code = langOverride || speechLang;
+    speakText(text, code, {
+      onStart: () => setIsSpeaking(true),
+      onEnd: () => {
+        setIsSpeaking(false);
+        onDone?.();
+      }
+    });
+  };
+
+  // Get browser geolocation (falls back to Hyderabad)
+  useEffect(() => {
+    if (!navigator.geolocation) return;
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        setUserGeo({
+          name: 'Your Location',
+          lat: pos.coords.latitude,
+          lng: pos.coords.longitude
+        });
+      },
+      () => setUserGeo(DEFAULT_LOCATION),
+      { timeout: 5000 }
+    );
+  }, []);
+
+  // Load alerts and poll for triggered alerts every 15s
+  const fetchAlerts = async () => {
+    try {
+      const res = await fetch('/api/alerts');
+      if (res.ok) {
+        const list = await res.json();
+        setAlerts(list);
+      }
+    } catch {
+      // ignore offline
+    }
+  };
+
+  useEffect(() => {
+    fetchAlerts();
+    const timer = setInterval(async () => {
+      try {
+        const res = await fetch('/api/alerts/triggered');
+        if (!res.ok) return;
+        const data = await res.json();
+        if (data.notifications && data.notifications.length > 0) {
+          const item = data.notifications[0];
+          const cropName = getCropMeta(item.crop).names[lang];
+          const msg = t.alertTriggered(cropName, item.currentPrice, item.mandiName);
+          setTriggeredBanner(msg);
+          speak(msg);
+          fetchAlerts();
+        }
+      } catch {
+        // ignore offline
+      }
+    }, 15000);
+    return () => clearInterval(timer);
+  }, [lang]);
+
+  // Speak greeting when user switches language on Home
+  const handleLanguageChange = (nextLang) => {
+    setLang(nextLang);
+    setStatusMessage('');
+    const nextT = STRINGS[nextLang];
+    const nextSpeechLang = LANGUAGES.find((l) => l.code === nextLang)?.speechLang || 'hi-IN';
+    if (screen === 'home') {
+      speakText(nextT.greeting, nextSpeechLang, {
+        onStart: () => setIsSpeaking(true),
+        onEnd: () => setIsSpeaking(false)
+      });
+    }
+  };
+
+  // Fetch prices with localStorage offline fallback
+  const loadPrices = async (crop, loc) => {
+    const targetLoc = loc || userGeo || DEFAULT_LOCATION;
+    try {
+      const res = await fetch(
+        `/api/prices?crop=${encodeURIComponent(crop)}&lat=${targetLoc.lat}&lng=${targetLoc.lng}`
+      );
+      if (!res.ok) throw new Error('API error');
+      const data = await res.json();
+      setPriceData(data);
+      setIsOfflineCache(false);
+      localStorage.setItem(`mandi_saathi_cache_${crop}`, JSON.stringify(data));
+      setScreen('result');
+      speakResultSummary(data);
+    } catch {
+      const cached = localStorage.getItem(`mandi_saathi_cache_${crop}`);
+      if (cached) {
+        const parsed = JSON.parse(cached);
+        setPriceData(parsed);
+        setIsOfflineCache(true);
+        setScreen('result');
+        speakResultSummary(parsed);
+      } else {
+        setStatusMessage(t.offlineBanner);
+        speak(t.offlineBanner);
+      }
+    }
+  };
+
+  const speakResultSummary = (data) => {
+    if (!data?.mandis?.length) return;
+    const m1 = data.mandis[0];
+    const m2 = data.mandis[1] || data.mandis[0];
+    const best = data.mandis.find((m) => m.isBest) || m1;
+    const adviceText = data.advice === 'wait' ? t.adviceWait : t.adviceSell;
+    const summary = t.spokenResult({
+      m1,
+      m2,
+      bestName: best.name,
+      adviceText
+    });
+    speak(summary);
+  };
+
+  // Handle parsed voice intent
+  const handleTranscript = async (transcript, confidence) => {
+    if (!transcript || (confidence > 0 && confidence < 0.55)) {
+      const nextFails = failedAttempts + 1;
+      setFailedAttempts(nextFails);
+      if (nextFails >= 2) {
+        setStatusMessage(t.switchToTap);
+        speak(t.switchToTap);
+        setScreen('home');
+      } else {
+        setStatusMessage(t.unclearAudio);
+        speak(t.unclearAudio);
+        setScreen('home');
+      }
+      return;
+    }
+
+    setFailedAttempts(0);
+    setStatusMessage('');
+
+    let parsed;
+    try {
+      const res = await fetch('/api/parse-intent', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text: transcript, lang })
+      });
+      parsed = await res.json();
+    } catch {
+      setStatusMessage(t.offlineBanner);
+      setScreen('home');
+      return;
+    }
+
+    const { intent, crop, location, targetPrice } = parsed;
+
+    // Global commands at any time
+    if (intent === 'repeat') {
+      if (screen === 'result' && priceData) {
+        speakResultSummary(priceData);
+      } else if (lastSpokenRef.current) {
+        speak(lastSpokenRef.current);
+      } else {
+        speak(t.greeting);
+      }
+      return;
+    }
+
+    if (intent === 'open_alerts') {
+      fetchAlerts();
+      setScreen('alerts');
+      return;
+    }
+
+    if (intent === 'help') {
+      setShowHelpCard(true);
+      speak(t.helpText);
+      return;
+    }
+
+    if (intent === 'back') {
+      setShowHelpCard(false);
+      setScreen('home');
+      return;
+    }
+
+    if (intent === 'set_alert') {
+      const chosenCrop = crop || pendingQuery?.crop || priceData?.crop || 'onion';
+      const chosenPrice = targetPrice || 30;
+      await saveNewAlert(chosenCrop, chosenPrice);
+      return;
+    }
+
+    // Confirm screen spoken yes/no
+    if (screen === 'confirm' && pendingQuery) {
+      if (intent === 'confirm_yes') {
+        await loadPrices(pendingQuery.crop, pendingQuery.location);
+        return;
+      }
+      if (intent === 'confirm_no') {
+        setPendingQuery(null);
+        setStatusMessage(t.whichCrop);
+        speak(t.whichCrop);
+        setScreen('home');
+        setTimeout(() => beginListening(), 900);
+        return;
+      }
+    }
+
+    if (intent === 'query_price' && crop) {
+      const resolvedLoc = location || userGeo || DEFAULT_LOCATION;
+      setPendingQuery({ crop, location: resolvedLoc });
+      setScreen('confirm');
+      const cropLabel = getCropMeta(crop).spoken[lang];
+      const ask = t.confirmAsk(cropLabel, resolvedLoc.name);
+      // Automatically listen for "Haan" / "Nahi" right after asking confirmation
+      speak(ask, undefined, () => {
+        if (speechSupported && !micDenied) {
+          beginListening('confirm');
+        }
+      });
+      return;
+    }
+
+    // Unknown crop
+    setStatusMessage(t.unknownCrop);
+    speak(t.unknownCrop);
+    setScreen('home');
+  };
+
+  const beginListening = (screenOverride) => {
+    if (!speechSupported || micDenied) {
+      setStatusMessage(micDenied ? t.micDeniedBody : t.noSpeechSupport);
+      return;
+    }
+
+    stopSpeaking();
+    setLiveTranscript('');
+    setShowHelpCard(false);
+    setIsListening(true);
+    const activeScreen = screenOverride || screen;
+    if (activeScreen !== 'confirm') {
+      setScreen('listening');
+    }
+
+    stopRecRef.current = startRecognition({
+      speechLang,
+      onInterim: (text) => setLiveTranscript(text),
+      onResult: (finalText, confidence) => {
+        setIsListening(false);
+        handleTranscript(finalText, confidence);
+      },
+      onError: (err) => {
+        setIsListening(false);
+        if (err === 'not-allowed' || err === 'service-not-allowed') {
+          setMicDenied(true);
+          setScreen('home');
+        } else {
+          const nextFails = failedAttempts + 1;
+          setFailedAttempts(nextFails);
+          const msg = nextFails >= 2 ? t.switchToTap : t.unclearAudio;
+          setStatusMessage(msg);
+          speak(msg);
+          setScreen('home');
+        }
+      },
+      onEnd: () => setIsListening(false)
+    });
+  };
+
+  const stopListening = () => {
+    stopRecRef.current?.();
+    setIsListening(false);
+    if (screen === 'listening') {
+      setScreen('home');
+    }
+  };
+
+  const handleCropTap = (cropId) => {
+    setFailedAttempts(0);
+    setStatusMessage('');
+    const loc = userGeo || DEFAULT_LOCATION;
+    setPendingQuery({ crop: cropId, location: loc });
+    setScreen('confirm');
+    const cropLabel = getCropMeta(cropId).spoken[lang];
+    speak(t.confirmAsk(cropLabel, loc.name));
+  };
+
+  const saveNewAlert = async (crop, price) => {
+    try {
+      const res = await fetch('/api/alerts', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          crop,
+          targetPrice: Number(price),
+          mandi: priceData?.bestMandiName || 'Nearest Mandi',
+          lang
+        })
+      });
+      if (res.ok) {
+        await fetchAlerts();
+        const cropLabel = getCropMeta(crop).spoken[lang];
+        const msg = t.alertSaved(cropLabel, price);
+        setStatusMessage(msg);
+        speak(msg);
+        setShowAlertModal(false);
+      }
+    } catch {
+      setStatusMessage(t.offlineBanner);
+    }
+  };
+
+  const handleDeleteAlert = async (id) => {
+    try {
+      await fetch(`/api/alerts/${id}`, { method: 'DELETE' });
+      setAlerts((prev) => prev.filter((a) => a.id !== id));
+    } catch {
+      // ignore
+    }
+  };
+
+  const openAlertModalForResult = () => {
+    const best = priceData?.mandis?.find((m) => m.isBest) || priceData?.mandis?.[0];
+    setAlertTargetInput(String((best?.pricePerKg || 25) + 2));
+    setShowAlertModal(true);
+  };
+
+  return (
+    <div className="min-h-screen flex flex-col items-center px-4 pt-4 pb-36 max-w-xl mx-auto">
+      {/* Top Header */}
+      <header className="w-full flex items-center justify-between gap-2 mb-4">
+        <button
+          type="button"
+          onClick={() => {
+            setScreen('home');
+            setShowHelpCard(false);
+          }}
+          className="flex items-center gap-2 min-h-[48px] px-3 rounded-2xl focus-visible:outline-2 focus-visible:outline-[#2E9E6B]"
+          aria-label="Mandi Saathi Home"
+        >
+          <span className="w-10 h-10 rounded-2xl bg-[#2E9E6B] text-white flex items-center justify-center shadow-sm">
+            <Sprout className="w-6 h-6" />
+          </span>
+          <span className="font-bold text-xl tracking-tight text-[#1F2937]">Mandi Saathi</span>
+        </button>
+
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              setShowHelpCard((v) => !v);
+              if (!showHelpCard) speak(t.helpText);
+            }}
+            className="glass-pill min-w-[48px] min-h-[48px] rounded-full flex items-center justify-center text-[#1F2937] focus-visible:outline-2 focus-visible:outline-[#2E9E6B]"
+            aria-label="Help"
+          >
+            <HelpCircle className="w-6 h-6 text-[#2E9E6B]" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              fetchAlerts();
+              setScreen(screen === 'alerts' ? 'home' : 'alerts');
+            }}
+            className="glass-pill relative min-w-[48px] min-h-[48px] px-3 rounded-full flex items-center justify-center gap-1.5 font-semibold text-[#1F2937] focus-visible:outline-2 focus-visible:outline-[#2E9E6B]"
+            aria-label={t.alertsTitle}
+          >
+            <Bell className="w-5 h-5 text-[#2E9E6B]" />
+            {alerts.length > 0 && (
+              <span className="px-2 py-0.5 text-xs font-bold rounded-full bg-[#2E9E6B] text-white">
+                {alerts.length}
+              </span>
+            )}
+          </button>
+        </div>
+      </header>
+
+      {/* 4 Big Language Toggle Buttons */}
+      <nav aria-label="Language" className="w-full grid grid-cols-4 gap-2 mb-5">
+        {LANGUAGES.map((l) => {
+          const active = lang === l.code;
+          return (
+            <button
+              key={l.code}
+              type="button"
+              onClick={() => handleLanguageChange(l.code)}
+              aria-pressed={active}
+              className={`min-h-[48px] rounded-2xl font-semibold text-base transition-all focus-visible:outline-2 focus-visible:outline-[#2E9E6B] ${
+                active
+                  ? 'bg-[#2E9E6B] text-white shadow-md'
+                  : 'glass-pill text-[#1F2937] hover:bg-white/80'
+              }`}
+            >
+              {l.label}
+            </button>
+          );
+        })}
+      </nav>
+
+      {/* Triggered Alert Notification Banner */}
+      {triggeredBanner && (
+        <div
+          role="alert"
+          className="w-full glass-card p-4 mb-4 border-l-4 border-l-[#2E9E6B] flex items-center justify-between gap-3"
+        >
+          <div className="flex items-center gap-3">
+            <Bell className="w-6 h-6 text-[#2E9E6B] shrink-0" />
+            <p className="text-base font-semibold">{triggeredBanner}</p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setTriggeredBanner(null)}
+            className="min-w-[48px] min-h-[48px] text-sm font-bold text-[#2E9E6B]"
+          >
+            OK
+          </button>
+        </div>
+      )}
+
+      {/* Help Card */}
+      {showHelpCard && (
+        <div className="w-full glass-card p-5 mb-4">
+          <p className="text-lg font-medium leading-relaxed">{t.helpText}</p>
+        </div>
+      )}
+
+      {/* Mic Permission Denied or No Speech Support Fallback Notice */}
+      {(!speechSupported || micDenied) && (
+        <div className="w-full glass-card p-4 mb-4 flex items-start gap-3">
+          <MicOff className="w-6 h-6 text-[#2E9E6B] shrink-0 mt-1" />
+          <div>
+            {micDenied && <p className="font-bold text-lg">{t.micDeniedTitle}</p>}
+            <p className="text-base text-[#1F2937]/85">
+              {micDenied ? t.micDeniedBody : t.noSpeechSupport}
+            </p>
+          </div>
+        </div>
+      )}
+
+      {/* Status / Error Feedback */}
+      {statusMessage && (
+        <div className="w-full glass-card px-5 py-3 mb-4 text-center font-medium text-lg">
+          {statusMessage}
+        </div>
+      )}
+
+      {/* SCREEN 1: HOME */}
+      {screen === 'home' && (
+        <main className="w-full flex flex-col gap-5">
+          <div className="glass-card p-6 text-center">
+            <button
+              type="button"
+              onClick={() => speak(t.greeting)}
+              className="inline-flex items-center gap-2 text-[#2E9E6B] font-semibold mb-2 min-h-[48px] px-3 rounded-full hover:bg-white/50"
+              aria-label="Play greeting"
+            >
+              <Volume2 className="w-5 h-5" />
+              <span>{t.tapHint}</span>
+            </button>
+            <h1 className="text-2xl font-bold leading-snug text-[#1F2937]">{t.greeting}</h1>
+          </div>
+
+          {/* Quick-tap Crop Chips */}
+          <section aria-label="Crops" className="grid grid-cols-2 gap-3">
+            {CROPS.map((crop, idx) => (
+              <button
+                key={crop.id}
+                type="button"
+                onClick={() => handleCropTap(crop.id)}
+                className={`glass-card p-4 min-h-[84px] flex items-center gap-3 text-left transition-transform active:scale-[0.98] hover:bg-white/75 focus-visible:outline-2 focus-visible:outline-[#2E9E6B] ${
+                  idx === CROPS.length - 1 ? 'col-span-2 justify-center' : ''
+                }`}
+              >
+                <span className="text-4xl" aria-hidden="true">
+                  {crop.emoji}
+                </span>
+                <span className="text-xl font-bold text-[#1F2937]">{crop.names[lang]}</span>
+              </button>
+            ))}
+          </section>
+        </main>
+      )}
+
+      {/* SCREEN 2: LISTENING */}
+      {screen === 'listening' && (
+        <main className="w-full glass-card p-8 text-center flex flex-col items-center gap-5 my-4">
+          <p className="text-lg font-semibold text-[#2E9E6B]">{t.listeningTitle}</p>
+          <p className="text-2xl font-bold min-h-[64px] flex items-center justify-center">
+            {liveTranscript || t.listeningHint}
+          </p>
+          <button
+            type="button"
+            onClick={stopListening}
+            className="glass-pill min-h-[52px] px-8 rounded-full font-bold text-lg flex items-center gap-2 text-[#1F2937] hover:bg-white/80"
+          >
+            <Square className="w-5 h-5 fill-current text-[#2E9E6B]" />
+            <span>{t.stop}</span>
+          </button>
+        </main>
+      )}
+
+      {/* SCREEN 3: CONFIRM */}
+      {screen === 'confirm' && pendingQuery && (
+        <main className="w-full glass-card p-7 text-center flex flex-col items-center gap-6 my-4">
+          <span className="text-6xl" aria-hidden="true">
+            {getCropMeta(pendingQuery.crop).emoji}
+          </span>
+          <h2 className="text-2xl font-bold leading-snug">
+            {t.confirmAsk(
+              getCropMeta(pendingQuery.crop).names[lang],
+              pendingQuery.location?.name || 'Hyderabad'
+            )}
+          </h2>
+
+          <div className="w-full grid grid-cols-2 gap-4">
+            <button
+              type="button"
+              onClick={() => loadPrices(pendingQuery.crop, pendingQuery.location)}
+              className="min-h-[56px] rounded-2xl bg-[#2E9E6B] text-white font-bold text-xl shadow-md active:scale-[0.98]"
+            >
+              {t.yes}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setPendingQuery(null);
+                setStatusMessage(t.whichCrop);
+                speak(t.whichCrop);
+                setScreen('home');
+                setTimeout(() => beginListening(), 900);
+              }}
+              className="glass-pill min-h-[56px] rounded-2xl font-bold text-xl text-[#1F2937] active:scale-[0.98]"
+            >
+              {t.no}
+            </button>
+          </div>
+        </main>
+      )}
+
+      {/* SCREEN 4: RESULT */}
+      {screen === 'result' && priceData && (
+        <main className="w-full flex flex-col gap-4">
+          {/* Header with crop and optional offline cache tag */}
+          <div className="flex items-center justify-between px-1">
+            <div className="flex items-center gap-2">
+              <span className="text-3xl">{getCropMeta(priceData.crop).emoji}</span>
+              <h2 className="text-2xl font-bold">{getCropMeta(priceData.crop).names[lang]}</h2>
+            </div>
+            {isOfflineCache && (
+              <span className="glass-pill px-3 py-1 rounded-full text-sm font-semibold flex items-center gap-1.5">
+                <WifiOff className="w-4 h-4 text-[#2E9E6B]" />
+                {t.offlineBanner} ({new Date(priceData.lastUpdated).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })})
+              </span>
+            )}
+          </div>
+
+          {/* Top 3 Nearest Mandis */}
+          {priceData.mandis.map((mandi) => (
+            <article
+              key={mandi.id}
+              className={`glass-card p-5 flex items-center justify-between gap-3 ${
+                mandi.isBest ? 'ring-2 ring-[#2E9E6B]' : ''
+              }`}
+            >
+              <div className="flex flex-col gap-1">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <h3 className="text-xl font-bold">{mandi.name}</h3>
+                  {mandi.isBest && (
+                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[#2E9E6B] text-white text-sm font-bold">
+                      <CheckCircle2 className="w-4 h-4" />
+                      {t.bestTag}
+                    </span>
+                  )}
+                </div>
+                <p className="text-base text-[#1F2937]/75 flex items-center gap-1.5">
+                  <MapPin className="w-4 h-4 text-[#2E9E6B]" />
+                  {mandi.distanceKm} {t.kmAway} • {t.transportCost}: ₹{mandi.transportCostPerKg}
+                </p>
+                <p className="text-base font-semibold text-[#2E9E6B]">
+                  {t.netPrice}: ₹{mandi.netPricePerKg} {t.perKg}
+                </p>
+              </div>
+
+              <div className="text-right shrink-0">
+                <p className="text-[30px] leading-none font-extrabold text-[#1F2937]">
+                  ₹{mandi.pricePerKg}
+                </p>
+                <p className="text-sm text-[#1F2937]/70 mt-1">{t.perKg}</p>
+              </div>
+            </article>
+          ))}
+
+          {/* One-line Sell/Wait Advice */}
+          <div className="glass-card p-4 flex items-center gap-3">
+            <TrendingUp className="w-6 h-6 text-[#2E9E6B] shrink-0" />
+            <p className="text-lg font-bold">
+              {priceData.advice === 'wait' ? t.adviceWait : t.adviceSell}
+            </p>
+          </div>
+
+          {/* Result Action Buttons */}
+          <div className="grid grid-cols-3 gap-2">
+            <button
+              type="button"
+              onClick={() => speakResultSummary(priceData)}
+              className="glass-pill min-h-[52px] px-2 rounded-2xl font-bold text-base flex items-center justify-center gap-1.5"
+            >
+              <Volume2 className="w-5 h-5 text-[#2E9E6B]" />
+              <span>{t.repeat}</span>
+            </button>
+            <button
+              type="button"
+              onClick={openAlertModalForResult}
+              className="min-h-[52px] px-2 rounded-2xl bg-[#2E9E6B] text-white font-bold text-base flex items-center justify-center gap-1.5 shadow-sm"
+            >
+              <Bell className="w-5 h-5" />
+              <span>{t.setAlert}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setPriceData(null);
+                setPendingQuery(null);
+                setScreen('home');
+              }}
+              className="glass-pill min-h-[52px] px-2 rounded-2xl font-bold text-base flex items-center justify-center gap-1.5"
+            >
+              <RotateCcw className="w-5 h-5 text-[#2E9E6B]" />
+              <span>{t.newSearch}</span>
+            </button>
+          </div>
+        </main>
+      )}
+
+      {/* Set Alert Modal */}
+      {showAlertModal && priceData && (
+        <div className="fixed inset-0 z-40 bg-black/25 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="glass-card w-full max-w-sm p-6 flex flex-col gap-4 bg-white/85">
+            <h3 className="text-xl font-bold">
+              {getCropMeta(priceData.crop).emoji} {getCropMeta(priceData.crop).names[lang]} — {t.setAlert}
+            </h3>
+            <label className="flex flex-col gap-1.5 text-base font-semibold">
+              <span>{t.targetLabel}</span>
+              <input
+                type="number"
+                min="1"
+                value={alertTargetInput}
+                onChange={(e) => setAlertTargetInput(e.target.value)}
+                className="min-h-[48px] px-4 rounded-xl border border-[#2E9E6B]/40 bg-white text-xl font-bold focus:outline-none focus:ring-2 focus:ring-[#2E9E6B]"
+              />
+            </label>
+            <div className="grid grid-cols-2 gap-3 mt-2">
+              <button
+                type="button"
+                onClick={() => setShowAlertModal(false)}
+                className="glass-pill min-h-[48px] rounded-xl font-bold"
+              >
+                {t.cancel}
+              </button>
+              <button
+                type="button"
+                onClick={() => saveNewAlert(priceData.crop, alertTargetInput)}
+                className="min-h-[48px] rounded-xl bg-[#2E9E6B] text-white font-bold"
+              >
+                {t.saveAlert}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* SCREEN 5: ALERTS */}
+      {screen === 'alerts' && (
+        <main className="w-full flex flex-col gap-4">
+          <div className="flex items-center justify-between">
+            <h2 className="text-2xl font-bold">{t.alertsTitle}</h2>
+            <button
+              type="button"
+              onClick={() => setScreen('home')}
+              className="glass-pill min-h-[48px] px-4 rounded-2xl font-semibold"
+            >
+              {t.back}
+            </button>
+          </div>
+
+          {alerts.length === 0 ? (
+            <div className="glass-card p-8 text-center text-lg font-medium">{t.noAlerts}</div>
+          ) : (
+            alerts.map((alert) => {
+              const meta = getCropMeta(alert.crop);
+              return (
+                <div
+                  key={alert.id}
+                  className="glass-card p-5 flex items-center justify-between gap-3"
+                >
+                  <div className="flex items-center gap-3">
+                    <span className="text-4xl">{meta.emoji}</span>
+                    <div>
+                      <p className="text-xl font-bold">{meta.names[lang]}</p>
+                      <p className="text-lg font-semibold text-[#2E9E6B]">
+                        ₹{alert.targetPrice} {t.perKg}
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteAlert(alert.id)}
+                    aria-label={`${t.deleteAlert} ${meta.names[lang]}`}
+                    className="glass-pill min-w-[48px] min-h-[48px] px-4 rounded-2xl flex items-center gap-1.5 text-red-700 font-semibold hover:bg-red-50"
+                  >
+                    <Trash2 className="w-5 h-5" />
+                    <span>{t.deleteAlert}</span>
+                  </button>
+                </div>
+              );
+            })
+          )}
+        </main>
+      )}
+
+      {/* Huge Circular Glass Microphone Button (Bottom Centre, 96px+) */}
+      <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-30 flex items-center justify-center">
+        {isListening && (
+          <span
+            aria-hidden="true"
+            className="absolute w-28 h-28 rounded-full bg-[#2E9E6B]/30 animate-mic-pulse"
+          />
+        )}
+        {isSpeaking && !isListening && (
+          <span
+            aria-hidden="true"
+            className="absolute w-28 h-28 rounded-full border-4 border-[#2E9E6B]/40 animate-speak-wave"
+          />
+        )}
+        <button
+          type="button"
+          onClick={isListening ? stopListening : () => beginListening()}
+          aria-label={isListening ? t.stop : 'Speak'}
+          className={`relative w-24 h-24 rounded-full flex items-center justify-center transition-transform active:scale-95 focus-visible:outline-2 focus-visible:outline-[#2E9E6B] ${
+            isListening
+              ? 'bg-[#2E9E6B] text-white shadow-xl'
+              : 'glass-mic text-[#2E9E6B]'
+          }`}
+        >
+          <Mic className="w-10 h-10" />
+        </button>
+      </div>
+    </div>
+  );
+}
+

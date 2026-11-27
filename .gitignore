@@ -1,0 +1,7 @@
+node_modules/
+dist/
+.env
+backend/data/alerts.json
+backend/storage/
+.DS_Store
+
