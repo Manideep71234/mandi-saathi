@@ -44,6 +44,9 @@ export function getCropMeta(cropId) {
 
 export const STRINGS = {
   hi: {
+    tapToStartTitle: 'मंडी साथी में आपका स्वागत है',
+    tapToStartSubtitle: 'बोलकर मंडी के ताज़ा भाव जानने के लिए नीचे टैप करें',
+    tapToStartBtn: 'शुरू करें',
     greeting: 'नमस्ते, कौनसी फसल का भाव जानना है?',
     tapHint: 'बोलें या नीचे फसल चुनें',
     listeningTitle: 'सुन रहा हूँ...',
@@ -73,6 +76,12 @@ export const STRINGS = {
     alertTriggered: (crop, price, mandi) =>
       `अलर्ट! ${mandi} में ${crop} का भाव ₹${price} प्रति किलो हो गया है।`,
     unclearAudio: 'आवाज़ साफ़ नहीं आई, दोबारा बोलें।',
+    errNoSpeech: 'कोई आवाज़ नहीं सुनाई दी। माइक दबाकर दोबारा बोलें।',
+    errAudioCapture: 'माइक्रोफ़ोन नहीं मिला। कृपया माइक जांचें या नीचे फसल चुनें।',
+    errNotAllowed: 'माइक की अनुमति बंद है। ब्राउज़र में माइक चालू करें।',
+    errNetwork: 'आवाज़ पहचानने के लिए इंटरनेट ज़रूरी है। नीचे फसल पर टैप करें।',
+    errAborted: 'सुनना रुक गया। दोबारा बोलने के लिए माइक दबाएं।',
+    voiceFallbackNotice: (usedLang) => `इस डिवाइस पर चुनी हुई आवाज़ उपलब्ध नहीं है — ${usedLang} आवाज़ में बोल रहे हैं।`,
     switchToTap: 'बोलने में दिक्कत है। नीचे फसल पर टैप करें।',
     unknownCrop: 'यह फसल हमारे पास नहीं है। कृपया टमाटर, प्याज, गेहूं, मिर्ची या आलू चुनें।',
     offlineBanner: 'पुराना भाव (ऑफ़लाइन कैश)',
@@ -81,10 +90,13 @@ export const STRINGS = {
     micDeniedBody: 'ब्राउज़र सेटिंग में माइक्रोफ़ोन चालू करें, या नीचे फसल पर टैप करें।',
     helpText: 'आप बोल सकते हैं: "टमाटर का भाव", "प्याज 30 रुपये अलर्ट", "मेरे अलर्ट", "दोबारा बोलो", या "वापस"।',
     back: 'वापस',
-    spokenResult: ({ m1, m2, bestName, adviceText }) =>
-      `${m1.name} में ${m1.pricePerKg} रुपये किलो, ${m2.name} में ${m2.pricePerKg}। भाड़े के बाद ${bestName} बेहतर है। ${adviceText}`
+    spokenResult: ({ m1, bestName, adviceText }) =>
+      `${m1.name} में ${m1.pricePerKg} रुपये किलो, भाड़े के बाद ${bestName} बेहतर है। ${adviceText}`
   },
   te: {
+    tapToStartTitle: 'మండీ సాథీకి స్వాగతం',
+    tapToStartSubtitle: 'మాట్లాడి మార్కెట్ ధరలు తెలుసుకోవడానికి కింద నొక్కండి',
+    tapToStartBtn: 'ప్రారంభించండి',
     greeting: 'నమస్తే, ఏ పంట ధర తెలుసుకోవాలి?',
     tapHint: 'మాట్లాడండి లేదా పంటను ఎంచుకోండి',
     listeningTitle: 'వింటున్నాను...',
@@ -114,6 +126,12 @@ export const STRINGS = {
     alertTriggered: (crop, price, mandi) =>
       `అలర్ట్! ${mandi} లో ${crop} ధర ₹${price} కిలోకు చేరింది.`,
     unclearAudio: 'మాట స్పష్టంగా వినిపించలేదు, మళ్ళీ చెప్పండి.',
+    errNoSpeech: 'శబ్దం వినిపించలేదు. మైక్ నొక్కి మళ్ళీ చెప్పండి.',
+    errAudioCapture: 'మైక్రోఫోన్ కనుగొనబడలేదు. కింద పంటను తాకండి.',
+    errNotAllowed: 'మైక్ అనుమతి లేదు. బ్రౌజర్‌లో మైక్ ఆన్ చేయండి.',
+    errNetwork: 'వాయిస్ కోసం ఇంటర్నెట్ అవసరం. కింద పంటను తాకండి.',
+    errAborted: 'వినడం ఆగిపోయింది. మళ్ళీ ప్రయత్నించండి.',
+    voiceFallbackNotice: (usedLang) => `ఈ డివైస్‌లో తెలుగు వాయిస్ లేదు — ${usedLang} వాయిస్ వాడుతున్నాము.`,
     switchToTap: 'మాట్లాడటంలో ఇబ్బంది ఉంది. కింద పంటను తాకండి.',
     unknownCrop: 'ఆ పంట వివరాలు లేవు. టమోటా, ఉల్లిపాయ, గోధుమ, మిరపకాయ లేదా బంగాళదుంప ఎంచుకోండి.',
     offlineBanner: 'పాత ధర (ఆఫ్‌లైన్)',
@@ -122,10 +140,13 @@ export const STRINGS = {
     micDeniedBody: 'బ్రౌజర్ సెట్టింగ్స్‌లో మైక్ ఆన్ చేయండి లేదా కింద పంటను తాకండి.',
     helpText: 'మీరు ఇలా చెప్పవచ్చు: "టమోటా ధర", "నా అలర్ట్‌లు", "మళ్ళీ చెప్పు", లేదా "వెనక్కి".',
     back: 'వెనక్కి',
-    spokenResult: ({ m1, m2, bestName, adviceText }) =>
-      `${m1.name} లో కిలో ${m1.pricePerKg} రూపాయలు, ${m2.name} లో ${m2.pricePerKg}. రవాణా తర్వాత ${bestName} ఉత్తమం. ${adviceText}`
+    spokenResult: ({ m1, bestName, adviceText }) =>
+      `${m1.name} లో కిలో ${m1.pricePerKg} రూపాయలు, రవాణా తర్వాత ${bestName} ఉత్తమం. ${adviceText}`
   },
   mr: {
+    tapToStartTitle: 'मंडी साथी मध्ये स्वागत आहे',
+    tapToStartSubtitle: 'बोलून बाजारभाव जाणून घेण्यासाठी खाली टॅप करा',
+    tapToStartBtn: 'सुरू करा',
     greeting: 'नमस्कार, कोणत्या पिकाचा भाव जाणून घ्यायचा आहे?',
     tapHint: 'बोला किंवा खाली पीक निवडा',
     listeningTitle: 'ऐकत आहे...',
@@ -155,6 +176,12 @@ export const STRINGS = {
     alertTriggered: (crop, price, mandi) =>
       `अलर्ट! ${mandi} मध्ये ${crop} चा भाव ₹${price} किलो झाला आहे.`,
     unclearAudio: 'आवाज स्पष्ट आला नाही, पुन्हा बोला.',
+    errNoSpeech: 'आवाज ऐकू आला नाही. माइक दाबून पुन्हा बोला.',
+    errAudioCapture: 'मायक्रोफोन सापडला नाही. खाली पीक निवडा.',
+    errNotAllowed: 'माइक परवानगी बंद आहे. ब्राउझरमध्ये सुरू करा.',
+    errNetwork: 'आवाजासाठी इंटरनेट आवश्यक आहे. खाली पीक निवडा.',
+    errAborted: 'ऐकणे थांबले. पुन्हा प्रयत्न करा.',
+    voiceFallbackNotice: (usedLang) => `या डिव्हाइसवर मराठी आवाज उपलब्ध नाही — ${usedLang} आवाज वापरत आहोत.`,
     switchToTap: 'बोलण्यात अडचण येत आहे. खाली पिकावर टॅप करा.',
     unknownCrop: 'हे पीक उपलब्ध नाही. कृपया टोमॅटो, कांदा, गहू, मिरची किंवा बटाटा निवडा.',
     offlineBanner: 'जुना भाव (ऑफलाइन)',
@@ -163,10 +190,13 @@ export const STRINGS = {
     micDeniedBody: 'ब्राउझर सेटिंगमध्ये माइक सुरू करा किंवा खाली पिकावर टॅप करा.',
     helpText: 'तुम्ही बोलू शकता: "कांद्याचा भाव", "माझे अलर्ट", "पुन्हा सांगा", किंवा "मागे".',
     back: 'मागे',
-    spokenResult: ({ m1, m2, bestName, adviceText }) =>
-      `${m1.name} मध्ये ${m1.pricePerKg} रुपये किलो, ${m2.name} मध्ये ${m2.pricePerKg}. वाहतुकीनंतर ${bestName} चांगले आहे. ${adviceText}`
+    spokenResult: ({ m1, bestName, adviceText }) =>
+      `${m1.name} मध्ये ${m1.pricePerKg} रुपये किलो, वाहतुकीनंतर ${bestName} चांगले आहे. ${adviceText}`
   },
   en: {
+    tapToStartTitle: 'Welcome to Mandi Saathi',
+    tapToStartSubtitle: 'Tap below to check live crop prices by voice',
+    tapToStartBtn: 'Tap to Start',
     greeting: 'Namaste, which crop price do you want to check?',
     tapHint: 'Speak or tap a crop below',
     listeningTitle: 'Listening...',
@@ -196,6 +226,12 @@ export const STRINGS = {
     alertTriggered: (crop, price, mandi) =>
       `Alert! ${crop} has reached ₹${price} per kg at ${mandi}.`,
     unclearAudio: 'Could not hear clearly, please speak again.',
+    errNoSpeech: 'No speech detected. Tap the mic and speak again.',
+    errAudioCapture: 'No microphone found. Please check your mic or tap a crop.',
+    errNotAllowed: 'Microphone permission blocked. Enable it in browser settings.',
+    errNetwork: 'Network error during speech recognition. Tap a crop below.',
+    errAborted: 'Listening stopped. Tap the mic to try again.',
+    voiceFallbackNotice: (usedLang) => `Selected language voice not available on this device — using ${usedLang} voice.`,
     switchToTap: 'Having trouble hearing you. Please tap a crop below.',
     unknownCrop: 'We do not have that crop. Please choose Tomato, Onion, Wheat, Chilli, or Potato.',
     offlineBanner: 'Cached price (Offline)',
@@ -204,8 +240,8 @@ export const STRINGS = {
     micDeniedBody: 'Enable microphone in browser settings, or tap a crop below.',
     helpText: 'You can say: "Tomato price", "Set alert onion 30", "My alerts", "Repeat", or "Back".',
     back: 'Back',
-    spokenResult: ({ m1, m2, bestName, adviceText }) =>
-      `${m1.name} is ${m1.pricePerKg} rupees per kg, ${m2.name} is ${m2.pricePerKg}. After transport, ${bestName} is best. ${adviceText}`
+    spokenResult: ({ m1, bestName, adviceText }) =>
+      `${m1.name} is ${m1.pricePerKg} rupees per kg, and after transport ${bestName} is best. ${adviceText}`
   }
 };
 

@@ -15,7 +15,10 @@ import {
   WifiOff
 } from 'lucide-react';
 import { CROPS, LANGUAGES, STRINGS, getCropMeta } from './i18n';
+import { parseAlternativesLocally } from './localParser';
 import {
+  ensureVoicesLoaded,
+  getCachedVoices,
   isSpeechRecognitionSupported,
   speakText,
   startRecognition,
@@ -26,17 +29,26 @@ const DEFAULT_LOCATION = { name: 'Hyderabad', lat: 17.3850, lng: 78.4867 };
 
 export default function App() {
   const [lang, setLang] = useState('hi');
+  const [hasStarted, setHasStarted] = useState(false);
   const [screen, setScreen] = useState('home'); // home | listening | confirm | result | alerts
-  const [isListening, setIsListening] = useState(false);
-  const [isSpeaking, setIsSpeaking] = useState(false);
+
+  // Strict state machine: 'idle' | 'listening' | 'processing' | 'speaking'
+  const [voiceState, setVoiceState] = useState('idle');
+  const voiceStateRef = useRef('idle');
+  const setMachineState = (next) => {
+    voiceStateRef.current = next;
+    setVoiceState(next);
+  };
+
   const [liveTranscript, setLiveTranscript] = useState('');
   const [statusMessage, setStatusMessage] = useState('');
+  const [voiceFallbackNotice, setVoiceFallbackNotice] = useState('');
   const [failedAttempts, setFailedAttempts] = useState(0);
   const [micDenied, setMicDenied] = useState(false);
   const [speechSupported] = useState(() => isSpeechRecognitionSupported());
 
   const [userGeo, setUserGeo] = useState(DEFAULT_LOCATION);
-  const [pendingQuery, setPendingQuery] = useState(null); // { crop, location }
+  const [pendingQuery, setPendingQuery] = useState(null);
   const [priceData, setPriceData] = useState(null);
   const [isOfflineCache, setIsOfflineCache] = useState(false);
 
@@ -46,29 +58,71 @@ export default function App() {
   const [alertTargetInput, setAlertTargetInput] = useState('');
   const [showHelpCard, setShowHelpCard] = useState(false);
 
+  // Debug panel state (?debug=1)
+  const [debugMode] = useState(() =>
+    typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('debug') === '1'
+  );
+  const [debugInfo, setDebugInfo] = useState({
+    lastTranscript: '',
+    confidence: 0,
+    errors: [],
+    availableVoices: []
+  });
+
   const stopRecRef = useRef(null);
   const lastSpokenRef = useRef('');
+  const screenRef = useRef(screen);
+  screenRef.current = screen;
+
   const t = STRINGS[lang];
   const speechLang = LANGUAGES.find((l) => l.code === lang)?.speechLang || 'hi-IN';
 
-  // Helper to speak and animate the mic button wave, with optional callback after speaking finishes
-  const speak = (text, langOverride, onDone) => {
+  const recordDebugError = (label, msg) => {
+    console.error(`[MandiSaathi:${label}]`, msg);
+    setDebugInfo((prev) => ({
+      ...prev,
+      errors: [`${new Date().toLocaleTimeString()} [${label}] ${msg}`, ...prev.errors].slice(0, 6)
+    }));
+  };
+
+  // Preload voices asynchronously on mount
+  useEffect(() => {
+    ensureVoicesLoaded().then((voices) => {
+      setDebugInfo((prev) => ({
+        ...prev,
+        availableVoices: voices.map((v) => `${v.name} (${v.lang})`)
+      }));
+    });
+  }, []);
+
+  // Speak helper integrated with state machine ('speaking' -> 'idle')
+  const speak = (text, { langOverride, onAfterSpeak } = {}) => {
     if (!text) {
-      onDone?.();
+      onAfterSpeak?.();
       return;
     }
     lastSpokenRef.current = text;
     const code = langOverride || speechLang;
+    setVoiceFallbackNotice('');
+    setMachineState('speaking');
+
     speakText(text, code, {
-      onStart: () => setIsSpeaking(true),
+      onVoiceFallback: (fallbackLang) => {
+        setVoiceFallbackNotice(STRINGS[lang].voiceFallbackNotice(fallbackLang));
+      },
+      onError: (err) => {
+        recordDebugError('TTS', String(err));
+      },
       onEnd: () => {
-        setIsSpeaking(false);
-        onDone?.();
+        if (voiceStateRef.current === 'speaking') {
+          setMachineState('idle');
+        }
+        onAfterSpeak?.();
       }
     });
   };
 
-  // Get browser geolocation (falls back to Hyderabad)
+  // Geolocation (fallback to Hyderabad)
   useEffect(() => {
     if (!navigator.geolocation) return;
     navigator.geolocation.getCurrentPosition(
@@ -84,7 +138,7 @@ export default function App() {
     );
   }, []);
 
-  // Load alerts and poll for triggered alerts every 15s
+  // Alerts polling
   const fetchAlerts = async () => {
     try {
       const res = await fetch('/api/alerts');
@@ -92,8 +146,8 @@ export default function App() {
         const list = await res.json();
         setAlerts(list);
       }
-    } catch {
-      // ignore offline
+    } catch (err) {
+      recordDebugError('API:Alerts', err.message);
     }
   };
 
@@ -109,45 +163,55 @@ export default function App() {
           const cropName = getCropMeta(item.crop).names[lang];
           const msg = t.alertTriggered(cropName, item.currentPrice, item.mandiName);
           setTriggeredBanner(msg);
-          speak(msg);
+          if (hasStarted) speak(msg);
           fetchAlerts();
         }
       } catch {
-        // ignore offline
+        // ignore background poll error when offline
       }
     }, 15000);
     return () => clearInterval(timer);
-  }, [lang]);
+  }, [lang, hasStarted]);
 
-  // Speak greeting when user switches language on Home
+  // "Tap to start" unlocks Web Speech audio under browser autoplay policy
+  const handleTapToStart = async () => {
+    const voices = await ensureVoicesLoaded();
+    setDebugInfo((prev) => ({
+      ...prev,
+      availableVoices: voices.map((v) => `${v.name} (${v.lang})`)
+    }));
+    setHasStarted(true);
+    speak(t.greeting);
+  };
+
   const handleLanguageChange = (nextLang) => {
     setLang(nextLang);
     setStatusMessage('');
-    const nextT = STRINGS[nextLang];
-    const nextSpeechLang = LANGUAGES.find((l) => l.code === nextLang)?.speechLang || 'hi-IN';
-    if (screen === 'home') {
-      speakText(nextT.greeting, nextSpeechLang, {
-        onStart: () => setIsSpeaking(true),
-        onEnd: () => setIsSpeaking(false)
-      });
+    setVoiceFallbackNotice('');
+    if (hasStarted && screen === 'home') {
+      const nextT = STRINGS[nextLang];
+      const nextSpeechLang = LANGUAGES.find((l) => l.code === nextLang)?.speechLang || 'hi-IN';
+      speak(nextT.greeting, { langOverride: nextSpeechLang });
     }
   };
 
-  // Fetch prices with localStorage offline fallback
+  // Fetch prices from backend (with localStorage offline fallback)
   const loadPrices = async (crop, loc) => {
     const targetLoc = loc || userGeo || DEFAULT_LOCATION;
+    setMachineState('processing');
     try {
       const res = await fetch(
         `/api/prices?crop=${encodeURIComponent(crop)}&lat=${targetLoc.lat}&lng=${targetLoc.lng}`
       );
-      if (!res.ok) throw new Error('API error');
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
       setPriceData(data);
       setIsOfflineCache(false);
       localStorage.setItem(`mandi_saathi_cache_${crop}`, JSON.stringify(data));
       setScreen('result');
       speakResultSummary(data);
-    } catch {
+    } catch (err) {
+      recordDebugError('API:Prices', err.message);
       const cached = localStorage.getItem(`mandi_saathi_cache_${crop}`);
       if (cached) {
         const parsed = JSON.parse(cached);
@@ -156,6 +220,7 @@ export default function App() {
         setScreen('result');
         speakResultSummary(parsed);
       } else {
+        setMachineState('idle');
         setStatusMessage(t.offlineBanner);
         speak(t.offlineBanner);
       }
@@ -163,59 +228,47 @@ export default function App() {
   };
 
   const speakResultSummary = (data) => {
-    if (!data?.mandis?.length) return;
+    if (!data?.mandis?.length) {
+      setMachineState('idle');
+      return;
+    }
     const m1 = data.mandis[0];
-    const m2 = data.mandis[1] || data.mandis[0];
     const best = data.mandis.find((m) => m.isBest) || m1;
     const adviceText = data.advice === 'wait' ? t.adviceWait : t.adviceSell;
-    const summary = t.spokenResult({
-      m1,
-      m2,
-      bestName: best.name,
-      adviceText
-    });
+    // Keep spoken reply under 2 short sentences
+    const summary = t.spokenResult({ m1, bestName: best.name, adviceText });
     speak(summary);
   };
 
-  // Handle parsed voice intent
-  const handleTranscript = async (transcript, confidence) => {
-    if (!transcript || (confidence > 0 && confidence < 0.55)) {
+  // Handle ASR alternatives locally (zero network round trip before confirm prompt)
+  const handleAlternatives = async (alternatives) => {
+    setMachineState('processing');
+    const parsed = parseAlternativesLocally(alternatives, lang);
+
+    setDebugInfo((prev) => ({
+      ...prev,
+      lastTranscript: parsed.transcript,
+      confidence: parsed.confidence
+    }));
+
+    if (!parsed.transcript || (parsed.confidence > 0 && parsed.confidence < 0.45 && parsed.intent === 'unknown_crop')) {
       const nextFails = failedAttempts + 1;
       setFailedAttempts(nextFails);
-      if (nextFails >= 2) {
-        setStatusMessage(t.switchToTap);
-        speak(t.switchToTap);
-        setScreen('home');
-      } else {
-        setStatusMessage(t.unclearAudio);
-        speak(t.unclearAudio);
-        setScreen('home');
-      }
+      const msg = nextFails >= 2 ? t.switchToTap : t.unclearAudio;
+      setStatusMessage(msg);
+      setScreen('home');
+      speak(msg);
       return;
     }
 
     setFailedAttempts(0);
     setStatusMessage('');
 
-    let parsed;
-    try {
-      const res = await fetch('/api/parse-intent', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text: transcript, lang })
-      });
-      parsed = await res.json();
-    } catch {
-      setStatusMessage(t.offlineBanner);
-      setScreen('home');
-      return;
-    }
-
     const { intent, crop, location, targetPrice } = parsed;
 
     // Global commands at any time
     if (intent === 'repeat') {
-      if (screen === 'result' && priceData) {
+      if (screenRef.current === 'result' && priceData) {
         speakResultSummary(priceData);
       } else if (lastSpokenRef.current) {
         speak(lastSpokenRef.current);
@@ -228,6 +281,7 @@ export default function App() {
     if (intent === 'open_alerts') {
       fetchAlerts();
       setScreen('alerts');
+      setMachineState('idle');
       return;
     }
 
@@ -240,6 +294,7 @@ export default function App() {
     if (intent === 'back') {
       setShowHelpCard(false);
       setScreen('home');
+      setMachineState('idle');
       return;
     }
 
@@ -251,7 +306,7 @@ export default function App() {
     }
 
     // Confirm screen spoken yes/no
-    if (screen === 'confirm' && pendingQuery) {
+    if (screenRef.current === 'confirm' && pendingQuery) {
       if (intent === 'confirm_yes') {
         await loadPrices(pendingQuery.crop, pendingQuery.location);
         return;
@@ -259,9 +314,12 @@ export default function App() {
       if (intent === 'confirm_no') {
         setPendingQuery(null);
         setStatusMessage(t.whichCrop);
-        speak(t.whichCrop);
         setScreen('home');
-        setTimeout(() => beginListening(), 900);
+        speak(t.whichCrop, {
+          onAfterSpeak: () => {
+            setTimeout(() => beginListening('home'), 300);
+          }
+        });
         return;
       }
     }
@@ -272,10 +330,14 @@ export default function App() {
       setScreen('confirm');
       const cropLabel = getCropMeta(crop).spoken[lang];
       const ask = t.confirmAsk(cropLabel, resolvedLoc.name);
-      // Automatically listen for "Haan" / "Nahi" right after asking confirmation
-      speak(ask, undefined, () => {
-        if (speechSupported && !micDenied) {
-          beginListening('confirm');
+      // Start confirmation listening only after TTS onend + 300ms delay
+      speak(ask, {
+        onAfterSpeak: () => {
+          setTimeout(() => {
+            if (screenRef.current === 'confirm' && speechSupported && !micDenied) {
+              beginListening('confirm');
+            }
+          }, 300);
         }
       });
       return;
@@ -283,11 +345,46 @@ export default function App() {
 
     // Unknown crop
     setStatusMessage(t.unknownCrop);
-    speak(t.unknownCrop);
     setScreen('home');
+    speak(t.unknownCrop);
+  };
+
+  const handleRecognitionError = (errCode) => {
+    recordDebugError('SpeechRecognition', errCode);
+
+    if (errCode === 'not-allowed' || errCode === 'service-not-allowed') {
+      setMicDenied(true);
+      setStatusMessage(t.errNotAllowed);
+      setScreen('home');
+      speak(t.errNotAllowed);
+      return;
+    }
+
+    const nextFails = failedAttempts + 1;
+    setFailedAttempts(nextFails);
+
+    let msg = t.unclearAudio;
+    if (errCode === 'no-speech') msg = t.errNoSpeech;
+    else if (errCode === 'audio-capture') msg = t.errAudioCapture;
+    else if (errCode === 'network') msg = t.errNetwork;
+    else if (errCode === 'aborted') msg = t.errAborted;
+
+    if (nextFails >= 2) {
+      msg = t.switchToTap;
+    }
+
+    setStatusMessage(msg);
+    setScreen('home');
+    speak(msg);
   };
 
   const beginListening = (screenOverride) => {
+    // Guard: never start while speaking, listening, or processing
+    if (voiceStateRef.current !== 'idle') {
+      console.warn(`[MandiSaathi:StateMachine] Blocked mic start in state: ${voiceStateRef.current}`);
+      return;
+    }
+
     if (!speechSupported || micDenied) {
       setStatusMessage(micDenied ? t.micDeniedBody : t.noSpeechSupport);
       return;
@@ -296,8 +393,9 @@ export default function App() {
     stopSpeaking();
     setLiveTranscript('');
     setShowHelpCard(false);
-    setIsListening(true);
-    const activeScreen = screenOverride || screen;
+    setMachineState('listening');
+
+    const activeScreen = screenOverride || screenRef.current;
     if (activeScreen !== 'confirm') {
       setScreen('listening');
     }
@@ -305,37 +403,26 @@ export default function App() {
     stopRecRef.current = startRecognition({
       speechLang,
       onInterim: (text) => setLiveTranscript(text),
-      onResult: (finalText, confidence) => {
-        setIsListening(false);
-        handleTranscript(finalText, confidence);
+      onResult: (alternatives) => {
+        handleAlternatives(alternatives);
       },
-      onError: (err) => {
-        setIsListening(false);
-        if (err === 'not-allowed' || err === 'service-not-allowed') {
-          setMicDenied(true);
-          setScreen('home');
-        } else {
-          const nextFails = failedAttempts + 1;
-          setFailedAttempts(nextFails);
-          const msg = nextFails >= 2 ? t.switchToTap : t.unclearAudio;
-          setStatusMessage(msg);
-          speak(msg);
-          setScreen('home');
-        }
-      },
-      onEnd: () => setIsListening(false)
+      onError: (errCode) => {
+        handleRecognitionError(errCode);
+      }
     });
   };
 
   const stopListening = () => {
     stopRecRef.current?.();
-    setIsListening(false);
+    setMachineState('idle');
     if (screen === 'listening') {
       setScreen('home');
     }
   };
 
   const handleCropTap = (cropId) => {
+    stopSpeaking();
+    setMachineState('idle');
     setFailedAttempts(0);
     setStatusMessage('');
     const loc = userGeo || DEFAULT_LOCATION;
@@ -362,10 +449,12 @@ export default function App() {
         const cropLabel = getCropMeta(crop).spoken[lang];
         const msg = t.alertSaved(cropLabel, price);
         setStatusMessage(msg);
-        speak(msg);
         setShowAlertModal(false);
+        speak(msg);
       }
-    } catch {
+    } catch (err) {
+      recordDebugError('API:SaveAlert', err.message);
+      setMachineState('idle');
       setStatusMessage(t.offlineBanner);
     }
   };
@@ -374,8 +463,8 @@ export default function App() {
     try {
       await fetch(`/api/alerts/${id}`, { method: 'DELETE' });
       setAlerts((prev) => prev.filter((a) => a.id !== id));
-    } catch {
-      // ignore
+    } catch (err) {
+      recordDebugError('API:DeleteAlert', err.message);
     }
   };
 
@@ -385,6 +474,50 @@ export default function App() {
     setShowAlertModal(true);
   };
 
+  // TAP TO START SCREEN (Unlocks browser speechSynthesis autoplay policy)
+  if (!hasStarted) {
+    return (
+      <div className="min-h-screen flex flex-col items-center justify-center px-5 py-8 max-w-xl mx-auto text-center gap-6">
+        <div className="w-20 h-20 rounded-3xl bg-[#2E9E6B] text-white flex items-center justify-center shadow-lg">
+          <Sprout className="w-11 h-11" />
+        </div>
+        <h1 className="text-3xl font-extrabold text-[#1F2937]">Mandi Saathi</h1>
+
+        <nav aria-label="Language" className="w-full grid grid-cols-4 gap-2">
+          {LANGUAGES.map((l) => {
+            const active = lang === l.code;
+            return (
+              <button
+                key={l.code}
+                type="button"
+                onClick={() => setLang(l.code)}
+                aria-pressed={active}
+                className={`min-h-[48px] rounded-2xl font-semibold text-base transition-all ${
+                  active ? 'bg-[#2E9E6B] text-white shadow-md' : 'glass-pill text-[#1F2937]'
+                }`}
+              >
+                {l.label}
+              </button>
+            );
+          })}
+        </nav>
+
+        <div className="glass-card w-full p-7 flex flex-col items-center gap-5">
+          <h2 className="text-2xl font-bold text-[#1F2937]">{t.tapToStartTitle}</h2>
+          <p className="text-lg text-[#1F2937]/80">{t.tapToStartSubtitle}</p>
+          <button
+            type="button"
+            onClick={handleTapToStart}
+            className="w-full min-h-[60px] rounded-2xl bg-[#2E9E6B] text-white text-xl font-bold shadow-md flex items-center justify-center gap-2 active:scale-[0.98]"
+          >
+            <Volume2 className="w-6 h-6" />
+            <span>{t.tapToStartBtn}</span>
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="min-h-screen flex flex-col items-center px-4 pt-4 pb-36 max-w-xl mx-auto">
       {/* Top Header */}
@@ -392,6 +525,8 @@ export default function App() {
         <button
           type="button"
           onClick={() => {
+            stopSpeaking();
+            setMachineState('idle');
             setScreen('home');
             setShowHelpCard(false);
           }}
@@ -408,8 +543,9 @@ export default function App() {
           <button
             type="button"
             onClick={() => {
-              setShowHelpCard((v) => !v);
-              if (!showHelpCard) speak(t.helpText);
+              const next = !showHelpCard;
+              setShowHelpCard(next);
+              if (next) speak(t.helpText);
             }}
             className="glass-pill min-w-[48px] min-h-[48px] rounded-full flex items-center justify-center text-[#1F2937] focus-visible:outline-2 focus-visible:outline-[#2E9E6B]"
             aria-label="Help"
@@ -475,6 +611,13 @@ export default function App() {
           >
             OK
           </button>
+        </div>
+      )}
+
+      {/* Voice Fallback Notice (when Telugu/Marathi voice isn't installed on desktop) */}
+      {voiceFallbackNotice && (
+        <div className="w-full glass-card px-4 py-2.5 mb-3 text-sm font-medium text-[#1F2937]/85 text-center">
+          {voiceFallbackNotice}
         </div>
       )}
 
@@ -576,7 +719,10 @@ export default function App() {
           <div className="w-full grid grid-cols-2 gap-4">
             <button
               type="button"
-              onClick={() => loadPrices(pendingQuery.crop, pendingQuery.location)}
+              onClick={() => {
+                stopSpeaking();
+                loadPrices(pendingQuery.crop, pendingQuery.location);
+              }}
               className="min-h-[56px] rounded-2xl bg-[#2E9E6B] text-white font-bold text-xl shadow-md active:scale-[0.98]"
             >
               {t.yes}
@@ -584,11 +730,15 @@ export default function App() {
             <button
               type="button"
               onClick={() => {
+                stopSpeaking();
                 setPendingQuery(null);
                 setStatusMessage(t.whichCrop);
-                speak(t.whichCrop);
                 setScreen('home');
-                setTimeout(() => beginListening(), 900);
+                speak(t.whichCrop, {
+                  onAfterSpeak: () => {
+                    setTimeout(() => beginListening('home'), 300);
+                  }
+                });
               }}
               className="glass-pill min-h-[56px] rounded-2xl font-bold text-xl text-[#1F2937] active:scale-[0.98]"
             >
@@ -601,7 +751,6 @@ export default function App() {
       {/* SCREEN 4: RESULT */}
       {screen === 'result' && priceData && (
         <main className="w-full flex flex-col gap-4">
-          {/* Header with crop and optional offline cache tag */}
           <div className="flex items-center justify-between px-1">
             <div className="flex items-center gap-2">
               <span className="text-3xl">{getCropMeta(priceData.crop).emoji}</span>
@@ -610,12 +759,16 @@ export default function App() {
             {isOfflineCache && (
               <span className="glass-pill px-3 py-1 rounded-full text-sm font-semibold flex items-center gap-1.5">
                 <WifiOff className="w-4 h-4 text-[#2E9E6B]" />
-                {t.offlineBanner} ({new Date(priceData.lastUpdated).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })})
+                {t.offlineBanner} (
+                {new Date(priceData.lastUpdated).toLocaleTimeString([], {
+                  hour: '2-digit',
+                  minute: '2-digit'
+                })}
+                )
               </span>
             )}
           </div>
 
-          {/* Top 3 Nearest Mandis */}
           {priceData.mandis.map((mandi) => (
             <article
               key={mandi.id}
@@ -651,7 +804,6 @@ export default function App() {
             </article>
           ))}
 
-          {/* One-line Sell/Wait Advice */}
           <div className="glass-card p-4 flex items-center gap-3">
             <TrendingUp className="w-6 h-6 text-[#2E9E6B] shrink-0" />
             <p className="text-lg font-bold">
@@ -659,7 +811,6 @@ export default function App() {
             </p>
           </div>
 
-          {/* Result Action Buttons */}
           <div className="grid grid-cols-3 gap-2">
             <button
               type="button"
@@ -680,6 +831,8 @@ export default function App() {
             <button
               type="button"
               onClick={() => {
+                stopSpeaking();
+                setMachineState('idle');
                 setPriceData(null);
                 setPendingQuery(null);
                 setScreen('home');
@@ -698,7 +851,8 @@ export default function App() {
         <div className="fixed inset-0 z-40 bg-black/25 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="glass-card w-full max-w-sm p-6 flex flex-col gap-4 bg-white/85">
             <h3 className="text-xl font-bold">
-              {getCropMeta(priceData.crop).emoji} {getCropMeta(priceData.crop).names[lang]} — {t.setAlert}
+              {getCropMeta(priceData.crop).emoji} {getCropMeta(priceData.crop).names[lang]} —{' '}
+              {t.setAlert}
             </h3>
             <label className="flex flex-col gap-1.5 text-base font-semibold">
               <span>{t.targetLabel}</span>
@@ -779,15 +933,36 @@ export default function App() {
         </main>
       )}
 
-      {/* Huge Circular Glass Microphone Button (Bottom Centre, 96px+) */}
+      {/* Hidden Debug Panel (?debug=1) */}
+      {debugMode && (
+        <aside
+          aria-label="Debug Panel"
+          className="w-full glass-card p-4 mt-6 text-xs font-mono text-[#1F2937] space-y-1"
+        >
+          <p className="font-bold text-sm text-[#2E9E6B]">Debug Panel (?debug=1)</p>
+          <p>state: {voiceState} | screen: {screen} | lang: {speechLang}</p>
+          <p>lastTranscript: {debugInfo.lastTranscript || '(none)'} (conf: {debugInfo.confidence})</p>
+          <p>voices ({getCachedVoices().length}): {debugInfo.availableVoices.slice(0, 4).join(', ') || 'none'}</p>
+          {debugInfo.errors.length > 0 && (
+            <div>
+              <p className="font-bold text-red-700">errors:</p>
+              {debugInfo.errors.map((e, i) => (
+                <p key={i} className="truncate text-red-700">{e}</p>
+              ))}
+            </div>
+          )}
+        </aside>
+      )}
+
+      {/* Huge Circular Glass Microphone Button (Bottom Centre, 96px) */}
       <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-30 flex items-center justify-center">
-        {isListening && (
+        {voiceState === 'listening' && (
           <span
             aria-hidden="true"
             className="absolute w-28 h-28 rounded-full bg-[#2E9E6B]/30 animate-mic-pulse"
           />
         )}
-        {isSpeaking && !isListening && (
+        {voiceState === 'speaking' && (
           <span
             aria-hidden="true"
             className="absolute w-28 h-28 rounded-full border-4 border-[#2E9E6B]/40 animate-speak-wave"
@@ -795,12 +970,13 @@ export default function App() {
         )}
         <button
           type="button"
-          onClick={isListening ? stopListening : () => beginListening()}
-          aria-label={isListening ? t.stop : 'Speak'}
+          onClick={voiceState === 'listening' ? stopListening : () => beginListening()}
+          disabled={voiceState === 'speaking' || voiceState === 'processing'}
+          aria-label={voiceState === 'listening' ? t.stop : 'Speak'}
           className={`relative w-24 h-24 rounded-full flex items-center justify-center transition-transform active:scale-95 focus-visible:outline-2 focus-visible:outline-[#2E9E6B] ${
-            isListening
+            voiceState === 'listening'
               ? 'bg-[#2E9E6B] text-white shadow-xl'
-              : 'glass-mic text-[#2E9E6B]'
+              : 'glass-mic text-[#2E9E6B] disabled:opacity-60'
           }`}
         >
           <Mic className="w-10 h-10" />
@@ -809,4 +985,3 @@ export default function App() {
     </div>
   );
 }
-
