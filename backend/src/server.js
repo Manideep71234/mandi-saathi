@@ -9,6 +9,7 @@ import {
   runAlertCheck,
   popTriggeredNotifications
 } from './alertService.js';
+import { synthesizeSpeech } from './ttsService.js';
 
 const app = express();
 const PORT = process.env.PORT || 4000;
@@ -29,6 +30,26 @@ app.post('/api/parse-intent', async (req, res) => {
   const { text = '', lang = 'hi' } = req.body || {};
   const result = await parseIntent(text, lang);
   res.json(result);
+});
+
+// Neural TTS endpoint (Sarvam, Google, Azure) with hash cache; returns fallback flag if no key
+app.post('/api/tts', async (req, res) => {
+  const { text = '', lang = 'hi-IN' } = req.body || {};
+  if (!String(text).trim()) {
+    return res.status(400).json({ error: 'text is required' });
+  }
+  try {
+    const out = await synthesizeSpeech(String(text).trim(), lang);
+    if (out.fallback) {
+      return res.json({ fallback: true, reason: out.reason });
+    }
+    res.setHeader('Content-Type', out.contentType);
+    res.setHeader('X-TTS-Cache', out.cached ? 'HIT' : 'MISS');
+    return res.send(out.buffer);
+  } catch (err) {
+    console.error('[TTS Error]', err.message);
+    return res.json({ fallback: true, reason: err.message });
+  }
 });
 
 // Get 3 nearest mandi prices for a crop

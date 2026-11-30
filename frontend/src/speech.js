@@ -1,28 +1,29 @@
 /**
- * Browser Web Speech API wrapper for SpeechRecognition (input) and speechSynthesis (output).
+ * Browser Web Speech API + Backend Neural TTS wrapper.
+ *
+ * Output:
+ * - Tries POST /api/tts (Sarvam / Google / Azure with hash caching) first.
+ * - Falls back seamlessly to browser speechSynthesis when TTS_API_KEY is unset.
+ * - Splits replies into sentences with a 250ms natural pause between sentences.
+ * - Supports instant barge-in via stopSpeaking().
  *
  * Input:
  * - continuous=false, interimResults=true, maxAlternatives=3
- * - Fresh SpeechRecognition instance per attempt
- * - 8s silence timeout
- * - Explicit error handling for no-speech, audio-capture, not-allowed, network, aborted
- *
- * Output:
- * - Async voiceschanged loading & caching
- * - Language-matched voice selection with hi-IN / en-IN fallback & notice flag
- * - speechSynthesis.cancel() before every speak + sentence-by-sentence queue
- * - rate=0.9, pitch=1
+ * - Fresh SpeechRecognition instance per attempt, 8s silence timeout.
  */
 
 let cachedVoices = [];
 let voicesLoadedPromise = null;
+let neuralTtsStatus = 'unknown'; // 'unknown' | 'available' | 'unavailable'
+
+let speakToken = 0;
+let currentAudio = null;
+let currentAudioUrl = null;
 
 export function getCachedVoices() {
   if (typeof window === 'undefined' || !('speechSynthesis' in window)) return [];
   const current = window.speechSynthesis.getVoices();
-  if (current.length > 0) {
-    cachedVoices = current;
-  }
+  if (current.length > 0) cachedVoices = current;
   return cachedVoices;
 }
 
@@ -43,18 +44,14 @@ export function ensureVoicesLoaded() {
       if (v.length > 0) cachedVoices = v;
       resolve(cachedVoices);
     };
-
     const handler = () => {
       window.speechSynthesis.removeEventListener?.('voiceschanged', handler);
       finish();
     };
-
     window.speechSynthesis.addEventListener?.('voiceschanged', handler);
     if ('onvoiceschanged' in window.speechSynthesis) {
       window.speechSynthesis.onvoiceschanged = handler;
     }
-
-    // Fallback timeout in case browser has 0 voices or doesn't fire voiceschanged
     setTimeout(finish, 600);
   });
 
@@ -74,10 +71,28 @@ export function isSpeechSynthesisSupported() {
   return typeof window !== 'undefined' && 'speechSynthesis' in window;
 }
 
-let speakToken = 0;
-
+/**
+ * Instantly cancel any active neural audio or browser speechSynthesis (barge-in).
+ */
 export function stopSpeaking() {
   speakToken += 1;
+  if (currentAudio) {
+    try {
+      currentAudio.pause();
+      currentAudio.src = '';
+    } catch {
+      // ignore
+    }
+    currentAudio = null;
+  }
+  if (currentAudioUrl) {
+    try {
+      URL.revokeObjectURL(currentAudioUrl);
+    } catch {
+      // ignore
+    }
+    currentAudioUrl = null;
+  }
   if (isSpeechSynthesisSupported()) {
     window.speechSynthesis.cancel();
   }
@@ -94,9 +109,6 @@ function scoreVoice(v, targetLocale) {
   return score;
 }
 
-/**
- * Pick the best voice for speechLang; falls back to hi-IN or en-IN if missing.
- */
 export function selectVoiceForLang(speechLang) {
   const voices = getCachedVoices();
   const target = (speechLang || 'hi-IN').toLowerCase();
@@ -110,7 +122,6 @@ export function selectVoiceForLang(speechLang) {
     return { voice: best, fallbackUsed: false, fallbackLang: null };
   }
 
-  // Fallback to hi-IN, then en-IN, then any English voice
   const hiMatches = voices.filter((v) => v.lang.toLowerCase().startsWith('hi'));
   if (hiMatches.length > 0) {
     const best = [...hiMatches].sort((a, b) => scoreVoice(b, 'hi-in') - scoreVoice(a, 'hi-in'))[0];
@@ -128,9 +139,6 @@ export function selectVoiceForLang(speechLang) {
   return { voice: null, fallbackUsed: voices.length > 0, fallbackLang: 'en-IN' };
 }
 
-/**
- * Split text into short sentences so Chrome never hits the ~15s utterance cutoff.
- */
 function splitIntoSentences(text) {
   const parts = String(text)
     .split(/(?<=[.!?।])\s+/)
@@ -139,73 +147,136 @@ function splitIntoSentences(text) {
   return parts.length > 0 ? parts : [String(text)];
 }
 
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function tryNeuralTts(sentence, speechLang, token) {
+  if (neuralTtsStatus === 'unavailable') return false;
+
+  try {
+    const res = await fetch('/api/tts', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: sentence, lang: speechLang })
+    });
+    if (token !== speakToken) return true; // cancelled via barge-in
+
+    const contentType = res.headers.get('content-type') || '';
+    if (!res.ok || !contentType.startsWith('audio/')) {
+      neuralTtsStatus = 'unavailable';
+      return false;
+    }
+
+    neuralTtsStatus = 'available';
+    const blob = await res.blob();
+    if (token !== speakToken) return true;
+
+    const url = URL.createObjectURL(blob);
+    currentAudioUrl = url;
+    const audio = new Audio(url);
+    currentAudio = audio;
+
+    await new Promise((resolve) => {
+      audio.onended = resolve;
+      audio.onerror = resolve;
+      audio.play().catch(resolve);
+    });
+
+    if (currentAudio === audio) currentAudio = null;
+    if (currentAudioUrl === url) {
+      URL.revokeObjectURL(url);
+      currentAudioUrl = null;
+    }
+    return true;
+  } catch {
+    neuralTtsStatus = 'unavailable';
+    return false;
+  }
+}
+
 /**
- * Speak text aloud in a sentence queue after ensuring voices are loaded.
- * Always calls speechSynthesis.cancel() first. Rate=0.9, pitch=1.
+ * Speak text sentence-by-sentence with 250ms natural pauses.
+ * Uses backend neural TTS (/api/tts) if configured, otherwise browser speechSynthesis.
  */
 export async function speakText(text, speechLang = 'hi-IN', { onStart, onEnd, onVoiceFallback, onError } = {}) {
-  if (!isSpeechSynthesisSupported() || !text) {
+  if (!text) {
     onEnd?.();
     return;
   }
 
-  const currentToken = ++speakToken;
-  window.speechSynthesis.cancel();
-
-  await ensureVoicesLoaded();
-  if (currentToken !== speakToken) return;
-
-  const { voice, fallbackUsed, fallbackLang } = selectVoiceForLang(speechLang);
-  if (fallbackUsed && fallbackLang) {
-    onVoiceFallback?.(fallbackLang);
-  }
+  stopSpeaking();
+  const currentToken = speakToken;
 
   const sentences = splitIntoSentences(text);
   onStart?.();
+
+  let fallbackNotified = false;
 
   for (let i = 0; i < sentences.length; i++) {
     if (currentToken !== speakToken) return;
     const sentence = sentences[i];
 
-    await new Promise((resolve) => {
-      if (currentToken !== speakToken) {
-        resolve();
+    const playedNeural = await tryNeuralTts(sentence, speechLang, currentToken);
+    if (currentToken !== speakToken) return;
+
+    if (!playedNeural) {
+      if (!isSpeechSynthesisSupported()) {
+        onEnd?.();
         return;
       }
-      const utterance = new SpeechSynthesisUtterance(sentence);
-      utterance.lang = voice?.lang || speechLang || 'hi-IN';
-      utterance.rate = 0.9;
-      utterance.pitch = 1;
-      if (voice) {
-        utterance.voice = voice;
+
+      await ensureVoicesLoaded();
+      if (currentToken !== speakToken) return;
+
+      const { voice, fallbackUsed, fallbackLang } = selectVoiceForLang(speechLang);
+      if (fallbackUsed && fallbackLang && !fallbackNotified) {
+        fallbackNotified = true;
+        onVoiceFallback?.(fallbackLang);
       }
 
-      let settled = false;
-      const done = () => {
-        if (!settled) {
-          settled = true;
+      await new Promise((resolve) => {
+        if (currentToken !== speakToken) {
           resolve();
+          return;
         }
-      };
+        const utterance = new SpeechSynthesisUtterance(sentence);
+        utterance.lang = voice?.lang || speechLang || 'hi-IN';
+        utterance.rate = 0.9;
+        utterance.pitch = 1;
+        if (voice) utterance.voice = voice;
 
-      utterance.onend = done;
-      utterance.onerror = (ev) => {
-        console.error('[MandiSaathi:SpeechSynthesis] Error:', ev?.error || ev);
-        onError?.(ev?.error || 'synthesis-error');
-        done();
-      };
+        let settled = false;
+        const done = () => {
+          if (!settled) {
+            settled = true;
+            resolve();
+          }
+        };
 
-      // Safety timeout per sentence in case browser TTS hangs
-      setTimeout(done, 14000);
+        utterance.onend = done;
+        utterance.onerror = (ev) => {
+          console.error('[MandiSaathi:SpeechSynthesis] Error:', ev?.error || ev);
+          onError?.(ev?.error || 'synthesis-error');
+          done();
+        };
 
-      try {
-        window.speechSynthesis.speak(utterance);
-      } catch (err) {
-        console.error('[MandiSaathi:SpeechSynthesis] Speak exception:', err);
-        onError?.('synthesis-exception');
-        done();
-      }
-    });
+        setTimeout(done, 14000);
+
+        try {
+          window.speechSynthesis.speak(utterance);
+        } catch (err) {
+          console.error('[MandiSaathi:SpeechSynthesis] Speak exception:', err);
+          onError?.('synthesis-exception');
+          done();
+        }
+      });
+    }
+
+    // Short natural pause (250ms) between sentences
+    if (i < sentences.length - 1 && currentToken === speakToken) {
+      await sleep(250);
+    }
   }
 
   if (currentToken === speakToken) {
@@ -213,10 +284,6 @@ export async function speakText(text, speechLang = 'hi-IN', { onStart, onEnd, on
   }
 }
 
-/**
- * Start a fresh single-shot SpeechRecognition instance (continuous=false, interimResults=true, maxAlternatives=3)
- * with an 8-second silence timeout.
- */
 export function startRecognition({ speechLang = 'hi-IN', onInterim, onResult, onError }) {
   const Ctor = getSpeechRecognitionCtor();
   if (!Ctor) {
@@ -234,11 +301,8 @@ export function startRecognition({ speechLang = 'hi-IN', onInterim, onResult, on
   let finished = false;
   let silenceTimer = null;
 
-  const cleanup = () => {
-    clearTimeout(silenceTimer);
-  };
+  const cleanup = () => clearTimeout(silenceTimer);
 
-  // 8s silence timeout
   silenceTimer = setTimeout(() => {
     if (finished) return;
     finished = true;
@@ -267,9 +331,7 @@ export function startRecognition({ speechLang = 'hi-IN', onInterim, onResult, on
       }
     }
 
-    if (interim.trim()) {
-      onInterim?.(interim.trim());
-    }
+    if (interim.trim()) onInterim?.(interim.trim());
 
     if (finalAlternatives && finalAlternatives.some((a) => a.transcript)) {
       finished = true;

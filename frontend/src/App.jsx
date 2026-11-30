@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { CROPS, LANGUAGES, STRINGS, getCropMeta } from './i18n';
 import { parseAlternativesLocally } from './localParser';
+import { pickPhrase } from './phrases';
 import {
   createStaticAlert,
   deleteStaticAlert,
@@ -189,7 +190,7 @@ export default function App() {
       availableVoices: voices.map((v) => `${v.name} (${v.lang})`)
     }));
     setHasStarted(true);
-    speak(t.greeting);
+    speak(pickPhrase('greeting', lang));
   };
 
   const handleLanguageChange = (nextLang) => {
@@ -197,9 +198,8 @@ export default function App() {
     setStatusMessage('');
     setVoiceFallbackNotice('');
     if (hasStarted && screen === 'home') {
-      const nextT = STRINGS[nextLang];
       const nextSpeechLang = LANGUAGES.find((l) => l.code === nextLang)?.speechLang || 'hi-IN';
-      speak(nextT.greeting, { langOverride: nextSpeechLang });
+      speak(pickPhrase('greeting', nextLang), { langOverride: nextSpeechLang });
     }
   };
 
@@ -217,7 +217,7 @@ export default function App() {
       setIsOfflineCache(false);
       localStorage.setItem(`mandi_saathi_cache_${crop}`, JSON.stringify(data));
       setScreen('result');
-      speakResultSummary(data);
+      speakResultSummary(data, true);
     } catch (err) {
       recordDebugError('API:Prices', err.message);
       const cached = localStorage.getItem(`mandi_saathi_cache_${crop}`);
@@ -226,14 +226,14 @@ export default function App() {
         setPriceData(parsed);
         setIsOfflineCache(true);
         setScreen('result');
-        speakResultSummary(parsed);
+        speakResultSummary(parsed, true);
       } else {
         const staticData = getStaticPrices(crop, targetLoc.lat, targetLoc.lng);
         if (staticData) {
           setPriceData(staticData);
           setIsOfflineCache(false);
           setScreen('result');
-          speakResultSummary(staticData);
+          speakResultSummary(staticData, true);
         } else {
           setMachineState('idle');
           setStatusMessage(t.offlineBanner);
@@ -243,7 +243,7 @@ export default function App() {
     }
   };
 
-  const speakResultSummary = (data) => {
+  const speakResultSummary = (data, withAck = false) => {
     if (!data?.mandis?.length) {
       setMachineState('idle');
       return;
@@ -251,9 +251,10 @@ export default function App() {
     const m1 = data.mandis[0];
     const best = data.mandis.find((m) => m.isBest) || m1;
     const adviceText = data.advice === 'wait' ? t.adviceWait : t.adviceSell;
-    // Keep spoken reply under 2 short sentences
-    const summary = t.spokenResult({ m1, bestName: best.name, adviceText });
-    speak(summary);
+    const ack = withAck ? `${pickPhrase('acknowledge', lang)} ` : '';
+    const answer = pickPhrase('resultAnswer', lang, { m1, best, advice: adviceText });
+    const nudge = pickPhrase('nudge', lang);
+    speak(`${ack}${answer} ${nudge}`);
   };
 
   // Handle ASR alternatives locally (zero network round trip before confirm prompt)
@@ -270,7 +271,7 @@ export default function App() {
     if (!parsed.transcript || (parsed.confidence > 0 && parsed.confidence < 0.45 && parsed.intent === 'unknown_crop')) {
       const nextFails = failedAttempts + 1;
       setFailedAttempts(nextFails);
-      const msg = nextFails >= 2 ? t.switchToTap : t.unclearAudio;
+      const msg = nextFails >= 2 ? t.switchToTap : pickPhrase('unclear', lang);
       setStatusMessage(msg);
       setScreen('home');
       speak(msg);
@@ -329,9 +330,10 @@ export default function App() {
       }
       if (intent === 'confirm_no') {
         setPendingQuery(null);
-        setStatusMessage(t.whichCrop);
+        const askWhich = pickPhrase('whichCrop', lang);
+        setStatusMessage(askWhich);
         setScreen('home');
-        speak(t.whichCrop, {
+        speak(askWhich, {
           onAfterSpeak: () => {
             setTimeout(() => beginListening('home'), 300);
           }
@@ -343,9 +345,19 @@ export default function App() {
     if (intent === 'query_price' && crop) {
       const resolvedLoc = location || userGeo || DEFAULT_LOCATION;
       setPendingQuery({ crop, location: resolvedLoc });
+
+      // Skip confirm step when intent confidence is high (>= 0.72); confirm only when unsure
+      if (parsed.confidence >= 0.72) {
+        await loadPrices(crop, resolvedLoc);
+        return;
+      }
+
       setScreen('confirm');
       const cropLabel = getCropMeta(crop).spoken[lang];
-      const ask = t.confirmAsk(cropLabel, resolvedLoc.name);
+      const ask = pickPhrase('confirmAsk', lang, {
+        crop: cropLabel,
+        place: resolvedLoc.name
+      });
       // Start confirmation listening only after TTS onend + 300ms delay
       speak(ask, {
         onAfterSpeak: () => {
@@ -360,9 +372,10 @@ export default function App() {
     }
 
     // Unknown crop
-    setStatusMessage(t.unknownCrop);
+    const unknownMsg = pickPhrase('unknownCrop', lang);
+    setStatusMessage(unknownMsg);
     setScreen('home');
-    speak(t.unknownCrop);
+    speak(unknownMsg);
   };
 
   const handleRecognitionError = (errCode) => {
@@ -379,8 +392,8 @@ export default function App() {
     const nextFails = failedAttempts + 1;
     setFailedAttempts(nextFails);
 
-    let msg = t.unclearAudio;
-    if (errCode === 'no-speech') msg = t.errNoSpeech;
+    let msg = pickPhrase('unclear', lang);
+    if (errCode === 'no-speech') msg = pickPhrase('noSpeech', lang);
     else if (errCode === 'audio-capture') msg = t.errAudioCapture;
     else if (errCode === 'network') msg = t.errNetwork;
     else if (errCode === 'aborted') msg = t.errAborted;
@@ -395,7 +408,13 @@ export default function App() {
   };
 
   const beginListening = (screenOverride) => {
-    // Guard: never start while speaking, listening, or processing
+    // Barge-in: if TTS is speaking, cancel audio instantly and start listening
+    if (voiceStateRef.current === 'speaking') {
+      stopSpeaking();
+      setMachineState('idle');
+    }
+
+    // Guard: never double-start while already listening or processing
     if (voiceStateRef.current !== 'idle') {
       console.warn(`[MandiSaathi:StateMachine] Blocked mic start in state: ${voiceStateRef.current}`);
       return;
@@ -463,7 +482,7 @@ export default function App() {
       if (res.ok) {
         await fetchAlerts();
         const cropLabel = getCropMeta(crop).spoken[lang];
-        const msg = t.alertSaved(cropLabel, price);
+        const msg = pickPhrase('alertSaved', lang, { crop: cropLabel, price });
         setStatusMessage(msg);
         setShowAlertModal(false);
         speak(msg);
@@ -1003,7 +1022,7 @@ export default function App() {
         <button
           type="button"
           onClick={voiceState === 'listening' ? stopListening : () => beginListening()}
-          disabled={voiceState === 'speaking' || voiceState === 'processing'}
+          disabled={voiceState === 'processing'}
           aria-label={voiceState === 'listening' ? t.stop : 'Speak'}
           className={`relative w-24 h-24 rounded-full flex items-center justify-center transition-transform active:scale-95 focus-visible:outline-2 focus-visible:outline-[#2E9E6B] ${
             voiceState === 'listening'

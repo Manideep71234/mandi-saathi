@@ -11,6 +11,9 @@ services:
       - LLM_API_KEY=${LLM_API_KEY:-}
       - LLM_BASE_URL=${LLM_BASE_URL:-https://api.openai.com/v1}
       - LLM_MODEL=${LLM_MODEL:-gpt-4o-mini}
+      - TTS_PROVIDER=${TTS_PROVIDER:-sarvam}
+      - TTS_API_KEY=${TTS_API_KEY:-}
+      - TTS_REGION=${TTS_REGION:-centralindia}
     volumes:
       - alerts_data:/app/storage
     restart: unless-stopped
