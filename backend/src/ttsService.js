@@ -34,12 +34,6 @@ function cacheKey(text, lang) {
 }
 
 async function synthesizeSarvam(text, locale, apiKey) {
-  const speakerMap = {
-    'hi-IN': 'meera',
-    'te-IN': 'pavithra',
-    'mr-IN': 'maitreyi',
-    'en-IN': 'arvind'
-  };
   const res = await fetch('https://api.sarvam.ai/text-to-speech', {
     method: 'POST',
     headers: {
@@ -47,15 +41,17 @@ async function synthesizeSarvam(text, locale, apiKey) {
       'api-subscription-key': apiKey
     },
     body: JSON.stringify({
-      inputs: [text],
+      text,
       target_language_code: locale,
-      speaker: speakerMap[locale] || 'meera',
+      speaker: 'ritu',
       pace: 0.95,
-      enable_preprocessing: true,
-      model: 'bulbul:v1'
+      model: 'bulbul:v3'
     })
   });
-  if (!res.ok) throw new Error(`Sarvam HTTP ${res.status}`);
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    throw new Error(`Sarvam HTTP ${res.status}: ${errText.slice(0, 160)}`);
+  }
   const data = await res.json();
   const b64 = data.audios?.[0];
   if (!b64) throw new Error('Sarvam returned empty audio');
