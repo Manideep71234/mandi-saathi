@@ -17,6 +17,12 @@ import {
 import { CROPS, LANGUAGES, STRINGS, getCropMeta } from './i18n';
 import { parseAlternativesLocally } from './localParser';
 import {
+  createStaticAlert,
+  deleteStaticAlert,
+  getStaticAlerts,
+  getStaticPrices
+} from './staticApi';
+import {
   ensureVoicesLoaded,
   getCachedVoices,
   isSpeechRecognitionSupported,
@@ -145,10 +151,12 @@ export default function App() {
       if (res.ok) {
         const list = await res.json();
         setAlerts(list);
+        return;
       }
-    } catch (err) {
-      recordDebugError('API:Alerts', err.message);
+    } catch {
+      // Static hosting fallback (GitHub Pages)
     }
+    setAlerts(getStaticAlerts());
   };
 
   useEffect(() => {
@@ -220,9 +228,17 @@ export default function App() {
         setScreen('result');
         speakResultSummary(parsed);
       } else {
-        setMachineState('idle');
-        setStatusMessage(t.offlineBanner);
-        speak(t.offlineBanner);
+        const staticData = getStaticPrices(crop, targetLoc.lat, targetLoc.lng);
+        if (staticData) {
+          setPriceData(staticData);
+          setIsOfflineCache(false);
+          setScreen('result');
+          speakResultSummary(staticData);
+        } else {
+          setMachineState('idle');
+          setStatusMessage(t.offlineBanner);
+          speak(t.offlineBanner);
+        }
       }
     }
   };
@@ -451,21 +467,37 @@ export default function App() {
         setStatusMessage(msg);
         setShowAlertModal(false);
         speak(msg);
+        return;
       }
-    } catch (err) {
-      recordDebugError('API:SaveAlert', err.message);
-      setMachineState('idle');
-      setStatusMessage(t.offlineBanner);
+    } catch {
+      // Static hosting fallback (GitHub Pages)
     }
+    createStaticAlert({
+      crop,
+      targetPrice: Number(price),
+      mandi: priceData?.bestMandiName || 'Nearest Mandi',
+      lang
+    });
+    await fetchAlerts();
+    const cropLabel = getCropMeta(crop).spoken[lang];
+    const msg = t.alertSaved(cropLabel, price);
+    setStatusMessage(msg);
+    setShowAlertModal(false);
+    speak(msg);
   };
 
   const handleDeleteAlert = async (id) => {
     try {
-      await fetch(`/api/alerts/${id}`, { method: 'DELETE' });
-      setAlerts((prev) => prev.filter((a) => a.id !== id));
-    } catch (err) {
-      recordDebugError('API:DeleteAlert', err.message);
+      const res = await fetch(`/api/alerts/${id}`, { method: 'DELETE' });
+      if (res.ok) {
+        setAlerts((prev) => prev.filter((a) => a.id !== id));
+        return;
+      }
+    } catch {
+      // Static hosting fallback
     }
+    deleteStaticAlert(id);
+    setAlerts((prev) => prev.filter((a) => a.id !== id));
   };
 
   const openAlertModalForResult = () => {
